@@ -1,10 +1,14 @@
 ﻿import 'dart:io';
+import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'services/gemini_tutor_service.dart';
+import 'services/phrasebook_storage.dart';
 
 void main() {
   runApp(const SpeakBridgeApp());
@@ -22,13 +26,100 @@ class SpeakBridgeApp extends StatelessWidget {
         colorSchemeSeed: const Color(0xFF0F766E),
         useMaterial3: true,
       ),
-      home: const TutorHomeScreen(),
+      home: const MainNavigationShell(),
     );
   }
 }
 
+class MainNavigationShell extends StatefulWidget {
+  const MainNavigationShell({super.key});
+
+  @override
+  State<MainNavigationShell> createState() => _MainNavigationShellState();
+}
+
+class _MainNavigationShellState extends State<MainNavigationShell> {
+  int _tabIndex = 0;
+  final _storage = PhrasebookStorage();
+  List<LessonCard> _savedCards = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshPhrasebook();
+  }
+
+  Future<void> _refreshPhrasebook() async {
+    final items = await _storage.loadAll();
+    if (mounted) {
+      setState(() => _savedCards = items);
+    }
+  }
+
+  Future<void> _onNewLessonSaved(LessonCard card) async {
+    await _storage.saveCard(card);
+    await _refreshPhrasebook();
+  }
+
+  Future<void> _onDeleteLesson(String id) async {
+    await _storage.deleteCard(id);
+    await _refreshPhrasebook();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final screens = [
+      TutorHomeScreen(onLessonCreated: _onNewLessonSaved),
+      PhrasebookScreen(
+        cards: _savedCards,
+        onDelete: _onDeleteLesson,
+      ),
+      DailyRecallQuizScreen(cards: _savedCards),
+    ];
+
+    return Scaffold(
+      body: IndexedStack(
+        index: _tabIndex,
+        children: screens,
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tabIndex,
+        onDestinationSelected: (idx) {
+          setState(() => _tabIndex = idx);
+          _refreshPhrasebook();
+        },
+        destinations: [
+          const NavigationDestination(
+            icon: Icon(Icons.mic_none),
+            selectedIcon: Icon(Icons.mic),
+            label: 'Translate',
+          ),
+          NavigationDestination(
+            icon: Badge(
+              isLabelVisible: _savedCards.isNotEmpty,
+              label: Text('${_savedCards.length}'),
+              child: const Icon(Icons.bookmarks_outlined),
+            ),
+            selectedIcon: const Icon(Icons.bookmarks),
+            label: 'Phrasebook',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.quiz_outlined),
+            selectedIcon: Icon(Icons.quiz),
+            label: 'Daily Quiz',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// TAB 1: SPEAK & TRANSLATE TUTOR
+// ============================================================================
 class TutorHomeScreen extends StatefulWidget {
-  const TutorHomeScreen({super.key});
+  final Future<void> Function(LessonCard) onLessonCreated;
+  const TutorHomeScreen({super.key, required this.onLessonCreated});
 
   @override
   State<TutorHomeScreen> createState() => _TutorHomeScreenState();
@@ -85,6 +176,7 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
       try {
         final card = await _tutorService.analyzeAudio(File(path));
         setState(() => _currentCard = card);
+        await widget.onLessonCreated(card);
         await _speakEnglish(_activeEnglishText, rate: 0.5);
       } catch (e) {
         if (mounted) {
@@ -107,6 +199,22 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
   Future<void> _speakEnglish(String text, {double rate = 0.5}) async {
     await _tts.setSpeechRate(rate);
     await _tts.speak(text);
+  }
+
+  Future<void> _copyText(String text) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Copied English sentence to clipboard'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  Future<void> _shareText(String text) async {
+    await SharePlus.instance.share(ShareParams(text: text));
   }
 
   Future<void> _startShadowPractice() async {
@@ -166,21 +274,21 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
                   : _currentCard == null
                       ? const Center(
                           child: Text(
-                            'Hold the mic button below and speak in any language.\nI will translate it and help you practice!',
+                            'Hold the mic button below and speak in any language.\nIt auto-saves to your Phrasebook so you can practice anytime!',
                             textAlign: TextAlign.center,
                             style: TextStyle(fontSize: 16, color: Colors.black54),
                           ),
                         )
                       : _buildLessonView(),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             GestureDetector(
               onLongPressStart: (_) => _startRecording(),
               onLongPressEnd: (_) => _stopAndTranslate(),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
-                height: 84,
-                width: 84,
+                height: 80,
+                width: 80,
                 decoration: BoxDecoration(
                   color: _isRecording ? Colors.red : const Color(0xFF0F766E),
                   shape: BoxShape.circle,
@@ -196,16 +304,15 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
                 child: Icon(
                   _isRecording ? Icons.mic : Icons.mic_none,
                   color: Colors.white,
-                  size: 38,
+                  size: 36,
                 ),
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Text(
               _isRecording ? 'Release to translate...' : 'Hold to Speak (Any Language)',
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
-            const SizedBox(height: 12),
           ],
         ),
       ),
@@ -225,7 +332,16 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Chip(label: Text('Detected: ${card.detectedLanguage}')),
+                  Row(
+                    children: [
+                      Chip(label: Text(card.detectedLanguage)),
+                      const SizedBox(width: 8),
+                      Chip(
+                        avatar: const Icon(Icons.bookmark_added, size: 16),
+                        label: Text(card.category),
+                      ),
+                    ],
+                  ),
                   const SizedBox(height: 6),
                   Text(
                     card.originalTranscript,
@@ -235,7 +351,7 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           SegmentedButton<int>(
             segments: const [
               ButtonSegment(value: 0, label: Text('Casual')),
@@ -251,7 +367,7 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
               _speakEnglish(_activeEnglishText);
             },
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           Card(
             elevation: 2,
             child: Padding(
@@ -259,33 +375,73 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    _activeEnglishText,
-                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _activeEnglishText,
+                          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Copy',
+                        onPressed: () => _copyText(_activeEnglishText),
+                        icon: const Icon(Icons.copy),
+                      ),
+                      IconButton(
+                        tooltip: 'Share',
+                        onPressed: () => _shareText(_activeEnglishText),
+                        icon: const Icon(Icons.share),
+                      ),
+                    ],
                   ),
+                  if (_selectedTone == 0 && card.phoneticNative.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.amber.shade200),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.record_voice_over_outlined, size: 18, color: Colors.orange),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Read as: ${card.phoneticNative}',
+                              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   Text(
                     'Word order: ${card.reverseLiteral}',
                     style: TextStyle(fontSize: 14, color: Colors.grey.shade700),
                   ),
-                  const Divider(height: 24),
-                  Row(
+                  const Divider(height: 22),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
                       FilledButton.icon(
                         onPressed: () => _speakEnglish(_activeEnglishText, rate: 0.5),
                         icon: const Icon(Icons.volume_up),
                         label: const Text('Listen'),
                       ),
-                      const SizedBox(width: 8),
                       OutlinedButton.icon(
                         onPressed: () => _speakEnglish(_activeEnglishText, rate: 0.32),
                         icon: const Icon(Icons.slow_motion_video),
                         label: const Text('Slow'),
                       ),
-                      const Spacer(),
                       FilledButton.tonalIcon(
                         onPressed: _isShadowing ? null : _startShadowPractice,
-                        icon: const Icon(Icons.record_voice_over),
+                        icon: const Icon(Icons.mic),
                         label: const Text('Repeat'),
                       ),
                     ],
@@ -295,7 +451,7 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
             ),
           ),
           if (_shadowSpoken.isNotEmpty) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             Card(
               color: _shadowScore != null && _shadowScore! >= 80
                   ? Colors.green.shade50
@@ -316,7 +472,7 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
               ),
             ),
           ],
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           Card(
             color: Colors.indigo.shade50,
             child: ListTile(
@@ -326,6 +482,372 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// TAB 2: AUTO-SAVED PHRASEBOOK
+// ============================================================================
+class PhrasebookScreen extends StatefulWidget {
+  final List<LessonCard> cards;
+  final Future<void> Function(String) onDelete;
+
+  const PhrasebookScreen({
+    super.key,
+    required this.cards,
+    required this.onDelete,
+  });
+
+  @override
+  State<PhrasebookScreen> createState() => _PhrasebookScreenState();
+}
+
+class _PhrasebookScreenState extends State<PhrasebookScreen> {
+  final _tts = FlutterTts();
+  String _searchQuery = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _tts.setLanguage('en-IN');
+  }
+
+  Future<void> _speak(String text) async {
+    await _tts.setSpeechRate(0.5);
+    await _tts.speak(text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final filtered = widget.cards.where((c) {
+      final q = _searchQuery.toLowerCase();
+      return c.originalTranscript.toLowerCase().contains(q) ||
+          c.casualEnglish.toLowerCase().contains(q) ||
+          c.category.toLowerCase().contains(q);
+    }).toList();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('My Phrasebook'),
+        centerTitle: true,
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: TextField(
+              decoration: InputDecoration(
+                hintText: 'Search saved phrases or tags...',
+                prefixIcon: const Icon(Icons.search),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                isDense: true,
+              ),
+              onChanged: (val) => setState(() => _searchQuery = val),
+            ),
+          ),
+          Expanded(
+            child: filtered.isEmpty
+                ? const Center(
+                    child: Text(
+                      'No saved phrases yet.\nSpeak on the Translate tab to build your personal deck!',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.black54),
+                    ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: filtered.length,
+                    itemBuilder: (context, index) {
+                      final card = filtered[index];
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Chip(
+                                    label: Text('${card.detectedLanguage} • ${card.category}'),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  const Spacer(),
+                                  IconButton(
+                                    icon: const Icon(Icons.volume_up),
+                                    onPressed: () => _speak(card.casualEnglish),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.copy),
+                                    onPressed: () {
+                                      Clipboard.setData(ClipboardData(text: card.casualEnglish));
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(content: Text('Copied!')),
+                                      );
+                                    },
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.delete_outline, color: Colors.red),
+                                    onPressed: () => widget.onDelete(card.id),
+                                  ),
+                                ],
+                              ),
+                              Text(
+                                card.originalTranscript,
+                                style: const TextStyle(color: Colors.black54, fontSize: 14),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                card.casualEnglish,
+                                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                              ),
+                              if (card.phoneticNative.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  card.phoneticNative,
+                                  style: TextStyle(fontSize: 13, color: Colors.teal.shade800),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// TAB 3: DAILY ACTIVE RECALL SPEAKING QUIZ
+// ============================================================================
+class DailyRecallQuizScreen extends StatefulWidget {
+  final List<LessonCard> cards;
+  const DailyRecallQuizScreen({super.key, required this.cards});
+
+  @override
+  State<DailyRecallQuizScreen> createState() => _DailyRecallQuizScreenState();
+}
+
+class _DailyRecallQuizScreenState extends State<DailyRecallQuizScreen> {
+  final _tts = FlutterTts();
+  final _stt = SpeechToText();
+  int _currentIndex = 0;
+  bool _revealed = false;
+  bool _isListening = false;
+  String _spokenAnswer = '';
+  int? _score;
+
+  @override
+  void initState() {
+    super.initState();
+    _tts.setLanguage('en-IN');
+    _stt.initialize();
+  }
+
+  void _nextQuestion() {
+    if (widget.cards.isEmpty) return;
+    setState(() {
+      _currentIndex = (_currentIndex + 1) % widget.cards.length;
+      _revealed = false;
+      _spokenAnswer = '';
+      _score = null;
+    });
+  }
+
+  void _shuffleQuestion() {
+    if (widget.cards.length <= 1) return;
+    final rand = Random();
+    int next = rand.nextInt(widget.cards.length);
+    if (next == _currentIndex) {
+      next = (next + 1) % widget.cards.length;
+    }
+    setState(() {
+      _currentIndex = next;
+      _revealed = false;
+      _spokenAnswer = '';
+      _score = null;
+    });
+  }
+
+  Future<void> _speakAnswer(LessonCard card) async {
+    setState(() {
+      _isListening = true;
+      _spokenAnswer = 'Listening... say it in English';
+      _score = null;
+    });
+
+    await _stt.listen(
+      localeId: 'en_IN',
+      onResult: (res) {
+        setState(() {
+          _spokenAnswer = res.recognizedWords;
+          if (res.finalResult) {
+            _isListening = false;
+            _revealed = true;
+            _score = _calcScore(card.casualEnglish, res.recognizedWords);
+          }
+        });
+      },
+    );
+  }
+
+  int _calcScore(String target, String spoken) {
+    final tWords = target.toLowerCase().replaceAll(RegExp(r'[^\w\s]'), '').split(' ');
+    final sWords = spoken.toLowerCase().replaceAll(RegExp(r'[^\w\s]'), '').split(' ');
+    if (tWords.isEmpty) return 0;
+    int hits = 0;
+    for (final w in tWords) {
+      if (sWords.contains(w)) hits++;
+    }
+    return ((hits / tWords.length) * 100).round();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.cards.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Daily Recall Quiz'), centerTitle: true),
+        body: const Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Text(
+              'Translate at least 1 sentence first!\nYour real-life phrases will appear here for daily speaking practice.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 16, color: Colors.black54),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final safeIndex = _currentIndex % widget.cards.length;
+    final card = widget.cards[safeIndex];
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Daily Recall Quiz'),
+        centerTitle: true,
+        actions: [
+          IconButton(
+            tooltip: 'Random Phrase',
+            onPressed: _shuffleQuestion,
+            icon: const Icon(Icons.shuffle),
+          ),
+        ],
+      ),
+      body: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Card ${safeIndex + 1} of ${widget.cards.length}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.black54),
+            ),
+            const SizedBox(height: 16),
+            Card(
+              color: Colors.teal.shade50,
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  children: [
+                    const Text(
+                      'How do you say this in English?',
+                      style: TextStyle(fontSize: 14, color: Colors.teal),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      card.originalTranscript,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            if (_revealed)
+              Card(
+                elevation: 2,
+                child: Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: Column(
+                    children: [
+                      Text(
+                        card.casualEnglish,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                      ),
+                      if (card.phoneticNative.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          card.phoneticNative,
+                          style: TextStyle(color: Colors.teal.shade800),
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      FilledButton.tonalIcon(
+                        onPressed: () => _tts.speak(card.casualEnglish),
+                        icon: const Icon(Icons.volume_up),
+                        label: const Text('Hear Pronunciation'),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              OutlinedButton.icon(
+                onPressed: () => setState(() => _revealed = true),
+                icon: const Icon(Icons.visibility),
+                label: const Text('Show Answer'),
+              ),
+            if (_spokenAnswer.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Card(
+                color: (_score != null && _score! >= 80)
+                    ? Colors.green.shade50
+                    : Colors.amber.shade50,
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    children: [
+                      Text('You said: "$_spokenAnswer"'),
+                      if (_score != null)
+                        Text(
+                          'Recall Score: $_score%',
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            const Spacer(),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: _isListening ? null : () => _speakAnswer(card),
+                    icon: const Icon(Icons.mic),
+                    label: Text(_isListening ? 'Listening...' : 'Speak Answer'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                FilledButton.tonal(
+                  onPressed: _nextQuestion,
+                  child: const Text('Next'),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

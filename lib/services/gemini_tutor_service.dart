@@ -3,35 +3,61 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 class LessonCard {
+  final String id;
   final String detectedLanguage;
   final String originalTranscript;
   final String casualEnglish;
   final String workplaceEnglish;
   final String politeEnglish;
+  final String phoneticNative;
   final String reverseLiteral;
   final String grammarTipNative;
+  final String category;
+  final int createdAtMs;
 
   LessonCard({
+    required this.id,
     required this.detectedLanguage,
     required this.originalTranscript,
     required this.casualEnglish,
     required this.workplaceEnglish,
     required this.politeEnglish,
+    required this.phoneticNative,
     required this.reverseLiteral,
     required this.grammarTipNative,
+    required this.category,
+    required this.createdAtMs,
   });
 
   factory LessonCard.fromJson(Map<String, dynamic> json) {
     return LessonCard(
+      id: json['id'] ?? DateTime.now().millisecondsSinceEpoch.toString(),
       detectedLanguage: json['detected_language'] ?? 'Detected',
       originalTranscript: json['original_transcript'] ?? '',
       casualEnglish: json['casual_english'] ?? '',
       workplaceEnglish: json['workplace_english'] ?? '',
       politeEnglish: json['polite_english'] ?? '',
+      phoneticNative: json['phonetic_native'] ?? '',
       reverseLiteral: json['reverse_literal'] ?? '',
       grammarTipNative: json['grammar_tip_native'] ?? '',
+      category: json['category'] ?? 'Daily',
+      createdAtMs: json['created_at_ms'] ?? DateTime.now().millisecondsSinceEpoch,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'detected_language': detectedLanguage,
+        'original_transcript': originalTranscript,
+        'casual_english': casualEnglish,
+        'workplace_english': workplaceEnglish,
+        'polite_english': politeEnglish,
+        'phonetic_native': phoneticNative,
+        'reverse_literal': reverseLiteral,
+        'grammar_tip_native': grammarTipNative,
+        'category': category,
+        'created_at_ms': createdAtMs,
+      };
 }
 
 class GeminiTutorService {
@@ -56,8 +82,10 @@ Return ONLY valid JSON with these exact keys:
   "casual_english": "Natural everyday English phrasing",
   "workplace_english": "Professional/office English phrasing",
   "polite_english": "Extra polite/formal English phrasing",
+  "phonetic_native": "How to pronounce casual_english written phonetically in the user's native script so they can read the exact English sounds easily",
   "reverse_literal": "Word-for-word literal meaning of casual_english written in the user's native language so they understand English word order",
-  "grammar_tip_native": "One short, encouraging grammar or vocabulary tip written in the user's native language"
+  "grammar_tip_native": "One short, encouraging grammar or vocabulary tip written in the user's native language",
+  "category": "One word tag: Daily, Work, Travel, Shopping, or Social"
 }
 ''';
 

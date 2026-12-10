@@ -70,6 +70,7 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
   Widget build(BuildContext context) {
     final screens = [
       TutorHomeScreen(onLessonCreated: _onNewLessonSaved),
+      const RoleplayScenariosScreen(),
       PhrasebookScreen(
         cards: _savedCards,
         onDelete: _onDeleteLesson,
@@ -94,6 +95,11 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
             selectedIcon: Icon(Icons.mic),
             label: 'Translate',
           ),
+          const NavigationDestination(
+            icon: Icon(Icons.forum_outlined),
+            selectedIcon: Icon(Icons.forum),
+            label: 'Roleplay',
+          ),
           NavigationDestination(
             icon: Badge(
               isLabelVisible: _savedCards.isNotEmpty,
@@ -115,7 +121,7 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
 }
 
 // ============================================================================
-// TAB 1: SPEAK & TRANSLATE TUTOR
+// TAB 1: SPEAK & TRANSLATE TUTOR (WITH CONTEXTUAL "REPLY TO SOMEONE" MODE)
 // ============================================================================
 class TutorHomeScreen extends StatefulWidget {
   final Future<void> Function(LessonCard) onLessonCreated;
@@ -132,7 +138,9 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
   final _audioRecorder = AudioRecorder();
   final _tts = FlutterTts();
   final _stt = SpeechToText();
+  final _replyContextController = TextEditingController();
 
+  bool _isReplyMode = false;
   bool _isRecording = false;
   bool _isLoading = false;
   bool _isShadowing = false;
@@ -174,7 +182,11 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
 
     if (path != null) {
       try {
-        final card = await _tutorService.analyzeAudio(File(path));
+        final contextText = _isReplyMode ? _replyContextController.text : null;
+        final card = await _tutorService.analyzeAudio(
+          File(path),
+          incomingContext: contextText,
+        );
         setState(() => _currentCard = card);
         await widget.onLessonCreated(card);
         await _speakEnglish(_activeEnglishText, rate: 0.5);
@@ -253,6 +265,7 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
   @override
   void dispose() {
     _audioRecorder.dispose();
+    _replyContextController.dispose();
     _tts.stop();
     super.dispose();
   }
@@ -263,32 +276,64 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
       appBar: AppBar(
         title: const Text('SpeakBridge'),
         centerTitle: true,
+        actions: [
+          FilterChip(
+            label: const Text('Reply Mode'),
+            selected: _isReplyMode,
+            onSelected: (val) => setState(() => _isReplyMode = val),
+          ),
+          const SizedBox(width: 12),
+        ],
       ),
       body: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
+            if (_isReplyMode) ...[
+              TextField(
+                controller: _replyContextController,
+                maxLines: 2,
+                decoration: InputDecoration(
+                  labelText: 'What did they say/message you? (Optional)',
+                  hintText: 'Paste WhatsApp message or question you are replying to...',
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  suffixIcon: IconButton(
+                    tooltip: 'Paste from clipboard',
+                    icon: const Icon(Icons.paste),
+                    onPressed: () async {
+                      final data = await Clipboard.getData('text/plain');
+                      if (data?.text != null) {
+                        setState(() => _replyContextController.text = data!.text!);
+                      }
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
             Expanded(
               child: _isLoading
                   ? const Center(child: CircularProgressIndicator())
                   : _currentCard == null
-                      ? const Center(
+                      ? Center(
                           child: Text(
-                            'Hold the mic button below and speak in any language.\nIt auto-saves to your Phrasebook so you can practice anytime!',
+                            _isReplyMode
+                                ? 'Paste what they asked above, then hold the mic and speak your answer in your native language!'
+                                : 'Hold the mic button below and speak in any language.\nIt auto-saves to your Phrasebook so you can practice anytime!',
                             textAlign: TextAlign.center,
-                            style: TextStyle(fontSize: 16, color: Colors.black54),
+                            style: const TextStyle(fontSize: 16, color: Colors.black54),
                           ),
                         )
                       : _buildLessonView(),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             GestureDetector(
               onLongPressStart: (_) => _startRecording(),
               onLongPressEnd: (_) => _stopAndTranslate(),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
-                height: 80,
-                width: 80,
+                height: 78,
+                width: 78,
                 decoration: BoxDecoration(
                   color: _isRecording ? Colors.red : const Color(0xFF0F766E),
                   shape: BoxShape.circle,
@@ -310,7 +355,9 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
             ),
             const SizedBox(height: 6),
             Text(
-              _isRecording ? 'Release to translate...' : 'Hold to Speak (Any Language)',
+              _isRecording
+                  ? 'Release to translate...'
+                  : (_isReplyMode ? 'Hold to Speak Your Reply' : 'Hold to Speak (Any Language)'),
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
           ],
@@ -332,6 +379,17 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (card.incomingContext != null) ...[
+                    Text(
+                      'Replying to: "${card.incomingContext}"',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontStyle: FontStyle.italic,
+                        color: Colors.teal.shade900,
+                      ),
+                    ),
+                    const Divider(),
+                  ],
                   Row(
                     children: [
                       Chip(label: Text(card.detectedLanguage)),
@@ -488,7 +546,298 @@ class _TutorHomeScreenState extends State<TutorHomeScreen> {
 }
 
 // ============================================================================
-// TAB 2: AUTO-SAVED PHRASEBOOK
+// TAB 2: 2-MINUTE ROLEPLAY MINI-SCENARIOS
+// ============================================================================
+class RoleplayScenario {
+  final String title;
+  final String aiRole;
+  final String openingLine;
+  final IconData icon;
+
+  const RoleplayScenario({
+    required this.title,
+    required this.aiRole,
+    required this.openingLine,
+    required this.icon,
+  });
+}
+
+class RoleplayChatTurn {
+  final bool isAi;
+  final String mainText;
+  final String? polishedReply;
+  final String? coachTip;
+
+  RoleplayChatTurn({
+    required this.isAi,
+    required this.mainText,
+    this.polishedReply,
+    this.coachTip,
+  });
+}
+
+class RoleplayScenariosScreen extends StatefulWidget {
+  const RoleplayScenariosScreen({super.key});
+
+  @override
+  State<RoleplayScenariosScreen> createState() => _RoleplayScenariosScreenState();
+}
+
+class _RoleplayScenariosScreenState extends State<RoleplayScenariosScreen> {
+  static const _scenarios = [
+    RoleplayScenario(
+      title: 'Job Interview Intro',
+      aiRole: 'HR Hiring Manager',
+      openingLine: 'Welcome! Thanks for coming in today. Tell me a little bit about yourself and your background.',
+      icon: Icons.work_outline,
+    ),
+    RoleplayScenario(
+      title: 'Doctor Consultation',
+      aiRole: 'General Physician',
+      openingLine: 'Hello, please have a seat. What brings you in today, and how long have you had these symptoms?',
+      icon: Icons.medical_services_outlined,
+    ),
+    RoleplayScenario(
+      title: 'Bank / Customer Desk',
+      aiRole: 'Bank Officer',
+      openingLine: 'Good morning! How can I assist you with your account today?',
+      icon: Icons.account_balance_outlined,
+    ),
+    RoleplayScenario(
+      title: 'Hotel & Travel Check-in',
+      aiRole: 'Hotel Receptionist',
+      openingLine: 'Good evening and welcome! Do you have a reservation under your name?',
+      icon: Icons.flight_takeoff,
+    ),
+  ];
+
+  final _tutorService = GeminiTutorService(
+    const String.fromEnvironment('GEMINI_API_KEY', defaultValue: 'YOUR_GEMINI_API_KEY'),
+  );
+  final _audioRecorder = AudioRecorder();
+  final _tts = FlutterTts();
+
+  RoleplayScenario? _activeScenario;
+  final List<RoleplayChatTurn> _turns = [];
+  bool _isRecording = false;
+  bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _tts.setLanguage('en-IN');
+    _tts.setSpeechRate(0.5);
+  }
+
+  Future<void> _startScenario(RoleplayScenario scenario) async {
+    setState(() {
+      _activeScenario = scenario;
+      _turns.clear();
+      _turns.add(RoleplayChatTurn(isAi: true, mainText: scenario.openingLine));
+    });
+    await _tts.speak(scenario.openingLine);
+  }
+
+  Future<void> _startTurnRecording() async {
+    if (await _audioRecorder.hasPermission()) {
+      final dir = await getTemporaryDirectory();
+      final path = '${dir.path}/roleplay_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      await _audioRecorder.start(const RecordConfig(), path: path);
+      setState(() => _isRecording = true);
+    }
+  }
+
+  Future<void> _stopTurnRecording() async {
+    final path = await _audioRecorder.stop();
+    setState(() {
+      _isRecording = false;
+      _isLoading = true;
+    });
+
+    if (path != null && _activeScenario != null) {
+      try {
+        final lastAi = _turns.lastWhere((t) => t.isAi).mainText;
+        final result = await _tutorService.continueRoleplay(
+          audioFile: File(path),
+          scenarioTitle: _activeScenario!.title,
+          aiRole: _activeScenario!.aiRole,
+          lastAiLine: lastAi,
+        );
+        setState(() {
+          _turns.add(
+            RoleplayChatTurn(
+              isAi: false,
+              mainText: result.userSpokenTranscript,
+              polishedReply: result.naturalEnglishReply,
+              coachTip: result.coachFeedbackNative,
+            ),
+          );
+          _turns.add(RoleplayChatTurn(isAi: true, mainText: result.aiNextLine));
+        });
+        await _tts.speak(result.aiNextLine);
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Error: $e')),
+          );
+        }
+      }
+    }
+    setState(() => _isLoading = false);
+  }
+
+  @override
+  void dispose() {
+    _audioRecorder.dispose();
+    _tts.stop();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_activeScenario == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Roleplay Scenarios'), centerTitle: true),
+        body: ListView.builder(
+          padding: const EdgeInsets.all(16),
+          itemCount: _scenarios.length,
+          itemBuilder: (context, idx) {
+            final s = _scenarios[idx];
+            return Card(
+              margin: const EdgeInsets.only(bottom: 12),
+              child: ListTile(
+                contentPadding: const EdgeInsets.all(14),
+                leading: CircleAvatar(
+                  backgroundColor: Colors.teal.shade100,
+                  child: Icon(s.icon, color: Colors.teal.shade900),
+                ),
+                title: Text(s.title, style: const TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text('Speak in English or your native tongue with ${s.aiRole}'),
+                trailing: const Icon(Icons.play_arrow_rounded),
+                onTap: () => _startScenario(s),
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(_activeScenario!.title),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () => setState(() => _activeScenario = null),
+        ),
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.all(16),
+              itemCount: _turns.length,
+              itemBuilder: (context, index) {
+                final turn = _turns[index];
+                if (turn.isAi) {
+                  return Align(
+                    alignment: Alignment.centerLeft,
+                    child: Card(
+                      color: Colors.teal.shade50,
+                      margin: const EdgeInsets.only(bottom: 12, right: 36),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  _activeScenario!.aiRole,
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.volume_up, size: 18),
+                                  onPressed: () => _tts.speak(turn.mainText),
+                                ),
+                              ],
+                            ),
+                            Text(turn.mainText, style: const TextStyle(fontSize: 16)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }
+
+                return Align(
+                  alignment: Alignment.centerRight,
+                  child: Card(
+                    color: Colors.indigo.shade50,
+                    margin: const EdgeInsets.only(bottom: 12, left: 36),
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'You said: ${turn.mainText}',
+                            style: const TextStyle(fontSize: 13, color: Colors.black54),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Better English: ${turn.polishedReply}',
+                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                          ),
+                          if (turn.coachTip != null && turn.coachTip!.isNotEmpty) ...[
+                            const Divider(),
+                            Text(
+                              'Tip: ${turn.coachTip}',
+                              style: TextStyle(fontSize: 13, color: Colors.indigo.shade900),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          if (_isLoading) const LinearProgressIndicator(),
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              children: [
+                GestureDetector(
+                  onLongPressStart: (_) => _startTurnRecording(),
+                  onLongPressEnd: (_) => _stopTurnRecording(),
+                  child: CircleAvatar(
+                    radius: 36,
+                    backgroundColor: _isRecording ? Colors.red : const Color(0xFF0F766E),
+                    child: Icon(
+                      _isRecording ? Icons.mic : Icons.mic_none,
+                      color: Colors.white,
+                      size: 32,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _isRecording ? 'Release to reply...' : 'Hold to Reply (Native or English)',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// TAB 3: AUTO-SAVED PHRASEBOOK
 // ============================================================================
 class PhrasebookScreen extends StatefulWidget {
   final List<LessonCard> cards;
@@ -624,7 +973,7 @@ class _PhrasebookScreenState extends State<PhrasebookScreen> {
 }
 
 // ============================================================================
-// TAB 3: DAILY ACTIVE RECALL SPEAKING QUIZ
+// TAB 4: DAILY ACTIVE RECALL SPEAKING QUIZ
 // ============================================================================
 class DailyRecallQuizScreen extends StatefulWidget {
   final List<LessonCard> cards;
